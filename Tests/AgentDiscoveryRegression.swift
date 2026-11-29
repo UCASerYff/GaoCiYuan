@@ -174,6 +174,28 @@ actor ControlledDiscovery {
         try await until { !discovery.scanning }
         try check(store.library.accounts.count == 2 && !store.library.accounts.contains(where: { MemberDiscovery.matchesAutomaticRoute($0, provider: .grok) }), "Removed Bot was resurrected")
         try check(MemberDiscovery.autoAddFlagKey(.grok) == "autoAdd.grokBot.done", "Bot flag shared with account pool")
-        print("{\"passed\":true,\"syntheticScans\":8,\"autoRefreshOffFetches\":0,\"snapshotCount\":0}")
+
+        // Gemini embedded Antigravity auto-discovery is independent of legacy standalone accounts.
+        defaults.removeObject(forKey: MemberDiscovery.autoAddFlagKey(.gemini))
+        try check(MemberDiscovery.autoAddFlagKey(.gemini) == "autoAdd.geminiApp.done", "Gemini embedded flag shared with legacy key")
+        let standaloneGemini = Account(provider: .gemini, kind: .agent, name: "Legacy Antigravity", connection: .agentLocal)
+        MemberDiscovery.rememberRemoval(standaloneGemini, defaults: defaults)
+        try check(!MemberDiscovery.autoAddDone(.gemini, defaults: defaults), "Standalone removal suppressed embedded Gemini discovery")
+        let geminiObs = AgentObservation(id: "gemini.Gemini App 中的 Antigravity", provider: .gemini, softwareName: "Gemini 内置 Antigravity",
+                                         isRunning: true, cliPath: nil, status: "软件运行中", snapshot: nil, isMacAppInstalled: true, connection: .geminiApp)
+        let geminiStore = MonitorStore()
+        geminiStore.library.autoRefresh = true
+        geminiStore.library.accounts = [standaloneGemini]
+        let geminiDiscovery = MemberDiscovery(defaults: defaults, scanOperation: { [geminiObs] })
+        geminiDiscovery.configure(geminiStore)
+        try await until { geminiStore.library.accounts.contains { $0.provider == .gemini && $0.connection == .geminiApp } && !geminiDiscovery.scanning }
+        geminiDiscovery.stop()
+        let addedGemini = geminiStore.library.accounts.first { $0.provider == .gemini && $0.connection == .geminiApp }
+        try check(addedGemini != nil && addedGemini?.showInRail == true && geminiStore.refreshCalls == 0, "Embedded Gemini was not auto-added cleanly")
+        let geminiRail = MemberDiscovery.railVisibleAccounts(geminiStore.library.accounts, observations: [geminiObs], discoveryCompleted: true)
+        try check(geminiRail.map(\.id) == [addedGemini!.id], "Embedded Gemini missing from rail or standalone leaked without installation")
+        MemberDiscovery.rememberRemoval(addedGemini!, defaults: defaults)
+        try check(MemberDiscovery.autoAddDone(.gemini, defaults: defaults), "Embedded Gemini removal was not remembered")
+        print("{\"passed\":true,\"syntheticScans\":9,\"autoRefreshOffFetches\":0,\"snapshotCount\":0}")
     }
 }

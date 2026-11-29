@@ -393,6 +393,7 @@ enum DoubaoBridge {
     nonisolated private static let autoAddSpecs: [AutoAddSpec] = [
         AutoAddSpec(provider: .openai, connection: .codex, currency: "USD"),
         AutoAddSpec(provider: .claude, connection: .agentLocal, currency: "USD"),
+        AutoAddSpec(provider: .gemini, connection: .geminiApp, currency: "USD"),
         AutoAddSpec(provider: .grok, connection: .agentLocal, currency: "USD"),
         AutoAddSpec(provider: .kimi, connection: .kimiDesktop, currency: "CNY"),
         AutoAddSpec(provider: .doubao, connection: .agentLocal, currency: "CNY"),
@@ -400,7 +401,11 @@ enum DoubaoBridge {
         AutoAddSpec(provider: .workbuddy, connection: .workbuddyLocal, currency: "CNY"),
     ]
     nonisolated static func autoAddFlagKey(_ p: Provider) -> String {
-        p == .grok ? "autoAdd.grokBot.done" : "autoAdd.\(p.rawValue).done"
+        switch p {
+        case .grok: return "autoAdd.grokBot.done"
+        case .gemini: return "autoAdd.geminiApp.done"
+        default: return "autoAdd.\(p.rawValue).done"
+        }
     }
     nonisolated static func autoAddDone(_ p: Provider, defaults: UserDefaults = TokenBundle.defaults) -> Bool {
         if defaults.bool(forKey: autoAddFlagKey(p)) { return true }
@@ -411,10 +416,15 @@ enum DoubaoBridge {
         default: return false
         }
     }
-    /// The Grok Bot route is independent of the Grok account pool and xAI API.
+    /// The Grok Bot route is independent of the Grok account pool and xAI API;
+    /// the embedded Gemini Antigravity route is independent of standalone Antigravity.
     nonisolated static func matchesAutomaticRoute(_ account: Account, provider: Provider) -> Bool {
         guard account.provider == provider else { return false }
-        return provider != .grok || (account.kind == .agent && account.connection == .agentLocal)
+        switch provider {
+        case .grok: return account.kind == .agent && account.connection == .agentLocal
+        case .gemini: return account.kind == .agent && account.connection == .geminiApp
+        default: return true
+        }
     }
     /// 用户移除 Bot 后不再自动接入；删除账号池/API 不改变 Bot 的选择。
     nonisolated static func rememberRemoval(_ account: Account, defaults: UserDefaults = TokenBundle.defaults) {
@@ -452,20 +462,25 @@ enum DoubaoBridge {
                 continue
             }
             guard !Self.autoAddDone(spec.provider, defaults: defaults) else { continue }
-            let installed = observations.contains { $0.provider == spec.provider }
+            let installed = spec.provider == .gemini
+                ? observations.contains { $0.provider == .gemini && $0.connection == spec.connection }
+                : observations.contains { $0.provider == spec.provider }
             guard Self.autoAddEligible(spec.provider, installed: installed) else { continue }
-            var account = Account(provider: spec.provider, kind: .agent, name: spec.provider.defaultAgentName,
+            let defaultName = spec.connection == .geminiApp ? "Gemini 内置 Antigravity" : spec.provider.defaultAgentName
+            var account = Account(provider: spec.provider, kind: .agent, name: defaultName,
                                   connection: spec.connection, currency: spec.currency)
             account.autoDiscovered = true
             if spec.provider == .grok {
                 let running = observations.contains { $0.provider == .grok && $0.isRunning }
                 account.statusNote = GrokBotBridge.status(installed: installed, running: running)
+            } else if spec.connection == .geminiApp {
+                account.statusNote = "请在账户设置开启桌面额度面板并填写 Google 邮箱后同步。"
             }
             do {
                 try store.upsert(account)
                 defaults.set(true, forKey: Self.autoAddFlagKey(spec.provider))
                 Log.store.info("auto-discovered agent account added")
-                if store.library.autoRefresh { Task { await store.refresh(account.id) } }
+                if store.library.autoRefresh && account.canRefreshQuota { Task { await store.refresh(account.id) } }
             } catch {
                 Log.store.error("auto-add account failed")
             }

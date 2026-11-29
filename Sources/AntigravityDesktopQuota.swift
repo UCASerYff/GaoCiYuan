@@ -54,28 +54,67 @@ enum AntigravityDesktopQuota {
         }
     }
 
-    static func read(connection: Connection, expectedEmail: String) async throws -> UsageSnapshot {
+    static func read(connection: Connection, expectedEmail: String, userInitiated: Bool = false) async throws -> UsageSnapshot {
         guard let route = Route(connection), let email = AntigravityStatusLine.canonicalEmail(expectedEmail) else { throw Failure.invalidAccount }
         guard AXIsProcessTrusted() else { throw Failure.permissionRequired }
-        let target = try await MainActor.run { () throws -> Client in
-            let matches = NSWorkspace.shared.runningApplications.filter {
-                $0.bundleIdentifier == route.bundleIdentifier && !$0.isTerminated && !$0.isHidden && $0.processIdentifier > 0
+        let (target, restoreHostApp) = try await acquireClient(route: route, allowActivation: route == .embedded && userInitiated)
+        let restoreIfNeeded: () async -> Void = {
+            guard restoreHostApp else { return }
+            await MainActor.run { NSApp.activate(ignoringOtherApps: true) }
+        }
+        do {
+            let work = Task.detached(priority: .utility) { try readClient(target, route: route, email: email, userInitiated: userInitiated) }
+            let snapshot = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            try Task.checkCancellation()
+            let stillVisible = await MainActor.run {
+                guard let current = NSRunningApplication(processIdentifier: target.pid) else { return false }
+                return current.bundleIdentifier == route.bundleIdentifier && current.launchDate == target.launchDate
+                    && !current.isHidden && !current.isTerminated
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
             }
-            guard matches.count == 1, let app = matches.first, let launchDate = app.launchDate,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { throw Failure.appNotVisible }
-            return Client(pid: app.processIdentifier, launchDate: launchDate)
+            guard stillVisible else { throw Failure.appNotVisible }
+            await restoreIfNeeded()
+            return snapshot
+        } catch {
+            await restoreIfNeeded()
+            throw error
         }
-        let work = Task.detached(priority: .utility) { try readClient(target, route: route, email: email) }
-        let snapshot = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    private static func acquireClient(route: Route, allowActivation: Bool) async throws -> (Client, Bool) {
+        let lookup = try await MainActor.run { () throws -> (client: Client, needsActivation: Bool, hostWasFrontmost: Bool) in
+            let matches = NSWorkspace.shared.runningApplications.filter {
+                $0.bundleIdentifier == route.bundleIdentifier && !$0.isTerminated && $0.processIdentifier > 0
+            }
+            guard matches.count == 1, let app = matches.first, let launchDate = app.launchDate else { throw Failure.appNotVisible }
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            let alreadyFront = !app.isHidden && frontmost?.processIdentifier == app.processIdentifier
+            if !alreadyFront && !allowActivation { throw Failure.appNotVisible }
+            let hostWasFrontmost = frontmost?.bundleIdentifier == Bundle.main.bundleIdentifier
+            return (Client(pid: app.processIdentifier, launchDate: launchDate), !alreadyFront, hostWasFrontmost)
+        }
+        guard lookup.needsActivation else { return (lookup.client, false) }
+        try await Task.detached(priority: .utility) { try verifyGoogleProcess(lookup.client.pid, route: route) }.value
         try Task.checkCancellation()
-        let stillVisible = await MainActor.run {
-            guard let current = NSRunningApplication(processIdentifier: target.pid) else { return false }
-            return current.bundleIdentifier == route.bundleIdentifier && current.launchDate == target.launchDate
-                && !current.isHidden && !current.isTerminated
-                && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
+        await MainActor.run {
+            guard let app = NSRunningApplication(processIdentifier: lookup.client.pid),
+                  app.bundleIdentifier == route.bundleIdentifier, app.launchDate == lookup.client.launchDate,
+                  !app.isTerminated else { return }
+            if app.isHidden { app.unhide() }
+            app.activate(options: [])
         }
-        guard stillVisible else { throw Failure.appNotVisible }
-        return snapshot
+        for _ in 0..<30 {
+            try Task.checkCancellation()
+            let ready = await MainActor.run {
+                guard let app = NSRunningApplication(processIdentifier: lookup.client.pid),
+                      app.bundleIdentifier == route.bundleIdentifier, app.launchDate == lookup.client.launchDate,
+                      !app.isTerminated, !app.isHidden else { return false }
+                return NSWorkspace.shared.frontmostApplication?.processIdentifier == lookup.client.pid
+            }
+            if ready { return (lookup.client, lookup.hostWasFrontmost) }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw Failure.appNotVisible
     }
 
     private struct Client: Sendable {
@@ -171,8 +210,7 @@ enum AntigravityDesktopQuota {
         switch name {
         case "gemini models", "gemini 模型": return "Gemini Models"
         case "claude and gpt models", "claude 和 gpt 模型": return "Claude and GPT models"
-        case "gemini 4 argon": return "Gemini 4 Argon"
-        default: return nil
+        default: return GeminiEmbeddedAntigravityQuota.canonicalVersionedGeminiGroup(name)
         }
     }
 
@@ -218,10 +256,11 @@ enum AntigravityDesktopQuota {
     private static let settingsTitles: Set<String> = ["settings", "preferences", "antigravity settings", "设置", "設定"]
     private static let geminiMenuLock = NSLock()
 
-    private static func readClient(_ client: Client, route: Route, email: String) throws -> UsageSnapshot {
+    private static func readClient(_ client: Client, route: Route, email: String, userInitiated: Bool) throws -> UsageSnapshot {
         try verifyGoogleProcess(client.pid, route: route)
-        let query = AccessibilityQuery(timeout: route == .embedded ? .seconds(8) : .seconds(3),
-                                       messagingTimeout: route == .embedded ? 0.30 : 0.12)
+        let query = AccessibilityQuery(timeout: route == .embedded ? .seconds(10) : .seconds(3),
+                                       messagingTimeout: route == .embedded ? 0.30 : 0.12,
+                                       budget: route == .embedded ? 1600 : 1200)
         let app = AXUIElementCreateApplication(client.pid)
         try query.prepare(app)
         guard let window = try query.element(app, kAXFocusedWindowAttribute) else {
@@ -235,11 +274,21 @@ enum AntigravityDesktopQuota {
         case .embedded:
             guard geminiMenuLock.try() else { throw Failure.clientNotResponding }
             defer { geminiMenuLock.unlock() }
-            guard let picker = try findGeminiPicker(in: window, query: query),
-                  let menu = try findGeminiMenu(picker, query: query),
-                  let pane = try openedGeminiPane(menu, query: query),
-                  belongsToProcess(pane, pid: client.pid) else { throw Failure.paneNotAvailable }
-            return try readEmbeddedMenu(menu, pane: pane, picker: picker, app: app, window: window, email: email, query: query)
+            guard let initialPicker = try findGeminiPicker(in: window, query: query) else { throw Failure.paneNotAvailable }
+            let opened: OpenedGeminiPane
+            let openedByReader: Bool
+            if let existingMenu = try findGeminiMenu(initialPicker, query: query),
+               let existingPane = try openedGeminiPane(existingMenu, query: query),
+               belongsToProcess(existingPane, pid: client.pid) {
+                opened = OpenedGeminiPane(menu: existingMenu, pane: existingPane, picker: initialPicker)
+                openedByReader = false
+            } else if userInitiated {
+                opened = try openGeminiPane(app: app, window: window, origin: initialPicker.origin, pid: client.pid, query: query)
+                openedByReader = true
+            } else {
+                throw Failure.paneNotAvailable
+            }
+            return try readEmbeddedMenu(opened, openedByReader: openedByReader, app: app, window: window, pid: client.pid, email: email, query: query)
         case .standalone:
             return try readStandalonePane(app: app, window: window, pid: client.pid, email: email, query: query)
         }
@@ -438,15 +487,32 @@ enum AntigravityDesktopQuota {
               let code, SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { throw Failure.clientNotVerified }
     }
 
-    private static func reopenGeminiPane(app: AXUIElement, window: AXUIElement, origin: URL, query: AccessibilityQuery) throws -> AXUIElement {
+    private struct OpenedGeminiPane {
+        let menu: GeminiMenu
+        let pane: AXUIElement
+        let picker: GeminiPicker
+    }
+
+    private static func closeGeminiMenu(_ menu: GeminiMenu, picker: GeminiPicker, query: AccessibilityQuery) {
+        if (try? query.supports(kAXCancelAction, on: menu.root)) == true {
+            try? query.perform(kAXCancelAction, on: menu.root)
+        } else {
+            try? query.perform(kAXPressAction, on: picker.button)
+        }
+    }
+
+    private static func openGeminiPane(app: AXUIElement, window: AXUIElement, origin: URL, pid: pid_t,
+                                       query: AccessibilityQuery) throws -> OpenedGeminiPane {
         var pressedPicker = false
         var pressedUsage = false
-        for _ in 0..<28 {
+        for _ in 0..<36 {
             do {
                 let window = try foregroundWindow(app, original: window, allowRecreated: true, query: query)
                 if let picker = try findGeminiPicker(in: window, query: query), picker.origin == origin {
                     if let menu = try findGeminiMenu(picker, query: query) {
-                        if let pane = try openedGeminiPane(menu, query: query) { return pane }
+                        if let pane = try openedGeminiPane(menu, query: query), belongsToProcess(pane, pid: pid) {
+                            return OpenedGeminiPane(menu: menu, pane: pane, picker: picker)
+                        }
                         if !pressedUsage {
                             try query.performFirstSupported(["AXExpand", kAXPressAction], on: menu.disclosure)
                             pressedUsage = true
@@ -458,20 +524,36 @@ enum AntigravityDesktopQuota {
                 }
             } catch Failure.clientNotResponding {
                 // AppKit can briefly invalidate accessibility children while changing modes.
+            } catch Failure.paneNotAvailable where pressedPicker || pressedUsage {
+                // Retry briefly while the popover DOM settles after expanding View Usage.
             }
             try query.pause()
         }
         throw Failure.paneNotAvailable
     }
 
-    private static func readEmbeddedMenu(_ menu: GeminiMenu, pane: AXUIElement, picker: GeminiPicker, app: AXUIElement,
-                                         window: AXUIElement, email: String, query: AccessibilityQuery) throws -> UsageSnapshot {
-        let lines = try geminiQuotaText(pane, query: query)
-        let observedAt = Date()
-        let readings = try parseEmbeddedQuotas(lines, observedAt: observedAt)
-        _ = try foregroundWindow(app, original: window, query: query)
-        guard let current = try findGeminiMenu(picker, query: query), CFEqual(current.root, menu.root),
-              try openedGeminiPane(current, query: query) != nil else { throw Failure.paneNotAvailable }
+    private static func readEmbeddedMenu(_ opened: OpenedGeminiPane, openedByReader: Bool, app: AXUIElement,
+                                         window: AXUIElement, pid: pid_t, email: String, query: AccessibilityQuery) throws -> UsageSnapshot {
+        let menu = opened.menu
+        let pane = opened.pane
+        let picker = opened.picker
+        let lines: [String]
+        let observedAt: Date
+        let readings: [Quota]
+        do {
+            lines = try geminiQuotaText(pane, query: query)
+            observedAt = Date()
+            readings = try parseEmbeddedQuotas(lines, observedAt: observedAt)
+            _ = try foregroundWindow(app, original: window, query: query)
+            guard let current = try findGeminiMenu(picker, query: query), CFEqual(current.root, menu.root),
+                  try openedGeminiPane(current, query: query) != nil else { throw Failure.paneNotAvailable }
+        } catch {
+            if openedByReader {
+                let cleanup = AccessibilityQuery(timeout: .seconds(2), checksCancellation: false, messagingTimeout: 0.3)
+                closeGeminiMenu(menu, picker: picker, query: cleanup)
+            }
+            throw error
+        }
         let account = Result {
             if try query.supports(kAXCancelAction, on: menu.root) {
                 try query.perform(kAXCancelAction, on: menu.root)
@@ -482,9 +564,15 @@ enum AntigravityDesktopQuota {
             return try readGeminiAccount(app: app, window: window, query: query)
         }
         let restore = AccessibilityQuery(timeout: .seconds(4), checksCancellation: false, messagingTimeout: 0.3)
-        let reopened = Result { try reopenGeminiPane(app: app, window: window, origin: picker.origin, query: restore) }
+        let reopened = Result { try openGeminiPane(app: app, window: window, origin: picker.origin, pid: pid, query: restore) }
+        defer {
+            if openedByReader, case .success(let fresh) = reopened {
+                let cleanup = AccessibilityQuery(timeout: .seconds(2), checksCancellation: false, messagingTimeout: 0.3)
+                closeGeminiMenu(fresh.menu, picker: fresh.picker, query: cleanup)
+            }
+        }
         guard try account.get() == email else { throw Failure.accountNotVerified }
-        guard try geminiQuotaText(reopened.get(), query: query) == lines else { throw Failure.paneNotAvailable }
+        guard try geminiQuotaText(reopened.get().pane, query: query) == lines else { throw Failure.paneNotAvailable }
         return try makePane(quotas: readings, route: .embedded, observedAt: observedAt).snapshot
     }
 
@@ -562,10 +650,11 @@ enum AntigravityDesktopQuota {
         private let messagingTimeout: Float
         private var remaining = 1200
 
-        init(timeout: Duration = .seconds(2), checksCancellation: Bool = true, messagingTimeout: Float = 0.12) {
+        init(timeout: Duration = .seconds(2), checksCancellation: Bool = true, messagingTimeout: Float = 0.12, budget: Int = 1200) {
             deadline = ContinuousClock.now + timeout
             self.checksCancellation = checksCancellation
             self.messagingTimeout = messagingTimeout
+            self.remaining = budget
         }
 
         private func checkBudget() throws {

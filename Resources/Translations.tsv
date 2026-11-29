@@ -709,3 +709,5 @@ Antigravity 独立版 · 已核验窗口	Standalone Antigravity · Verified Desk
 这个 Antigravity 账户已绑定来源和邮箱。切换 Google 账户或来源时请新建账户。	This Antigravity entry already has a linked source and email. Add a new entry to change the Google account or source.
 请为所选的 Antigravity 自动同步方式填写有效的 Google 账号邮箱。	Enter a valid Google account email for the selected Antigravity auto-sync method.
 
+点击「立即同步」或「测试连接」时会自动展开 Gemini 中的 View Usage，核对 Google 账号邮箱后读取并收起；后台定时同步仅在 Gemini 前台已展开 View Usage 时读取，不打扰使用。	Clicking Sync Now or Test Connection automatically opens View Usage in Gemini, verifies the signed-in Google email, reads quotas, and closes the menu; background sync only reads when View Usage is already open in frontmost Gemini.
+请在账户设置开启桌面额度面板并填写 Google 邮箱后同步。	Enable Desktop Quota Pane and enter your Google email in Account Settings to sync.

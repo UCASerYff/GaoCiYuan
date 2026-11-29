@@ -64,12 +64,20 @@ enum AlertRules {
         let splitReading = try snapshot(["Signed in as \(email)", "Gemini Models", "Weekly limit", "67% left",
                                          "Resets in", "5d 11h", "5h limit", "100% left",
                                          "Claude and GPT Models", "5h limit: 35.5% left Resets in 2h 17m",
-                                         "Gemini 4 Argon Weekly limit 100% left"], title: "Antigravity Usage", route: .embedded)
+                                         "Gemini 4 Argon Weekly limit 100% left",
+                                         "Gemini 4 Carbon Weekly limit 82% left 5h limit 90% left",
+                                         "Gemini 4 Neon", "5h limit", "64% left"], title: "Antigravity Usage", route: .embedded)
         precondition(Array(splitReading.quotas.prefix(2)) == compactReading.quotas)
         precondition(splitReading.quotas[2].id == "claude-and-gpt-models-5h")
         precondition(splitReading.quotas[2].remaining == 35.5)
         precondition(splitReading.quotas[2].resetsAt == date.addingTimeInterval(2 * 3_600 + 17 * 60))
         precondition(splitReading.quotas[3].id == "gemini-4-argon-weekly")
+        precondition(splitReading.quotas[4].id == "gemini-4-carbon-weekly" && splitReading.quotas[4].remaining == 82)
+        precondition(splitReading.quotas[5].id == "gemini-4-carbon-5h" && splitReading.quotas[5].remaining == 90)
+        precondition(splitReading.quotas[6].id == "gemini-4-neon-5h" && splitReading.quotas[6].remaining == 64)
+        let standaloneVersioned = try snapshot(["Signed in as \(email)", "Gemini 4 Carbon", "Weekly Limit Remaining: 80%", "Gemini 4 Neon", "Five Hour Limit Remaining: 50%"])
+        precondition(standaloneVersioned.quotas.map(\.id) == ["gemini-4-carbon-weekly", "gemini-4-neon-5h"])
+        precondition(standaloneVersioned.quotas.map(\.remaining) == [80, 50])
         for invalid in [
             "Gemini Models Weekly limit 101% left 5h limit 100% left",
             "Gemini Models Weekly limit 67% left Resets in 5d 11h 11h 5h limit 100% left",

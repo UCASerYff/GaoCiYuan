@@ -82,7 +82,7 @@ enum Connectors {
             try snapshot.validate()
             return .snapshot(snapshot)
         case .agentLocal:
-            if account.usesAntigravityReport { return try await antigravityQuota(account) }
+            if account.usesAntigravityReport { return try await antigravityQuota(account, userInitiated: userInitiated) }
             return try await AgentBridge.fetch(account, userInitiated: userInitiated)
         case .codex:
             return .snapshot(try await CodexBridge.fetch())
@@ -91,7 +91,7 @@ enum Connectors {
         case .claudeDesktop:
             return try await ClaudeBridge.fetch(account, userInitiated: userInitiated)
         case .geminiApp:
-            return try await antigravityQuota(account)
+            return try await antigravityQuota(account, userInitiated: userInitiated)
         case .cursor:
             return .snapshot(try await CursorBridge.fetch())
         case .dshHarness:
@@ -128,7 +128,7 @@ enum Connectors {
             throw MonitorError.message("此连接方式已不支持 Agent 软件。")
         }
     }
-    private static func antigravityQuota(_ account: Account) async throws -> ConnectorResult {
+    private static func antigravityQuota(_ account: Account, userInitiated: Bool) async throws -> ConnectorResult {
         guard account.canRefreshQuota, let method = account.antigravitySyncMethod,
               let email = account.antigravityEmail.flatMap(AntigravityStatusLine.canonicalEmail) else {
             return .status(AntigravityUsageReport.manualHint)
@@ -140,7 +140,7 @@ enum Connectors {
             return .status(AntigravityStatusLine.waiting)
         case .desktop:
             do {
-                return .snapshot(try await AntigravityDesktopQuota.read(connection: account.connection, expectedEmail: email))
+                return .snapshot(try await AntigravityDesktopQuota.read(connection: account.connection, expectedEmail: email, userInitiated: userInitiated))
             } catch let error as AntigravityDesktopQuota.Failure {
                 return .status(error.localizedDescription)
             }

@@ -17,8 +17,8 @@ framework="$app/Contents/Frameworks/Token.framework/Versions/A"
 [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/GaoCiYuan")" == arm64 ]]
 [[ "$(/usr/bin/lipo -archs "$framework/Token")" == arm64 ]]
 for info in Info.plist "$app/Contents/Info.plist" "$framework/Resources/Info.plist"; do
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == 4.16 ]]
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" == 18 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == 4.17 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" == 19 ]]
 done
 [[ ! -e "$app/Contents/PlugIns/GaoCiYuanWidgets.appex" ]]
 python3 - "$app/Contents/MacOS/GaoCiYuan" <<'PY'
@@ -62,5 +62,9 @@ models=(Sources/{Models,AgentTables,ProviderIntegrations,GrokBotUsageReport,Quot
 "${compiler[@]}" Sources/{GrokBotUsageReport,GrokBotAX,AXShared}.swift Tests/GrokBotAXRegression.swift \
     -framework AppKit -framework ApplicationServices -framework CoreGraphics -o "$fixture/grok-ax"
 "$fixture/grok-ax"
+
+"${compiler[@]}" -D TESTING "${models[@]}" Sources/{NativeMembers,GrokBotBridge,GrokBotAX,AXShared}.swift Tests/AgentDiscoveryRegression.swift \
+    -framework SwiftUI -framework AppKit -framework ApplicationServices -framework CoreGraphics -o "$fixture/agent-discovery"
+"$fixture/agent-discovery"
 
 python3 Tests/InstallNoBackupRegression.py

@@ -228,7 +228,7 @@ struct AccountEditor: View {
                 }
             } else {
                 Text(L(account.connection == .geminiApp
-                       ? "在前台 Gemini 打开 Antigravity 模型菜单的 View Usage。同步时会短暂打开 Gemini 的原生账号菜单核对邮箱，再返回额度面板。"
+                       ? "点击「立即同步」或「测试连接」时会自动展开 Gemini 中的 View Usage，核对 Google 账号邮箱后读取并收起；后台定时同步仅在 Gemini 前台已展开 View Usage 时读取，不打扰使用。"
                        : "在对应桌面应用打开额度面板。授权后，搞词元会自动读取可确认账号的可见额度。"))
                     .font(.callout).foregroundStyle(.secondary)
                 Button(L("打开系统设置授权 ↗")) {

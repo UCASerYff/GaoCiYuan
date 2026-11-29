@@ -9,12 +9,32 @@ enum GeminiEmbeddedAntigravityQuota {
         var seconds: TimeInterval { self == .weekly ? 604_800 : 18_000 }
     }
 
-    private enum Group: String, CaseIterable {
-        case gemini = "Gemini Models"
-        case claudeAndGPT = "Claude and GPT models"
-        case argon = "Gemini 4 Argon"
+    private struct Group: Hashable {
+        let displayName: String
+        var quotaID: String { displayName.lowercased().replacingOccurrences(of: " ", with: "-") }
 
-        var quotaID: String { rawValue.lowercased().replacingOccurrences(of: " ", with: "-") }
+        static let fixed: [Group] = [
+            Group(displayName: "Gemini Models"),
+            Group(displayName: "Claude and GPT models"),
+        ]
+    }
+
+    private static let versionedGeminiGroup = try! NSRegularExpression(
+        pattern: #"^gemini ([0-9]+(?:\.[0-9]+)?) ([a-z][a-z0-9]*(?: [a-z0-9]+){0,2}?)(?=(?: :|:| (?:weekly|5h|5-hour|5 hour|five hour) limit|$))"#
+    )
+
+    static func canonicalVersionedGeminiGroup(_ text: String) -> String? {
+        let normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        guard let match = firstMatch(versionedGeminiGroup, in: normalized),
+              match.range.location == 0,
+              match.range.length == (normalized as NSString).length else { return nil }
+        let source = normalized as NSString
+        let version = source.substring(with: match.range(at: 1))
+        let name = source.substring(with: match.range(at: 2))
+            .split(separator: " ")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+        return "Gemini \(version) \(name)"
     }
 
     private static let windowLabels = #"(?<!\S)(weekly limit|5h limit|5-hour limit|5 hour limit|five hour limit)(?=[: ]|$)"#
@@ -66,12 +86,20 @@ enum GeminiEmbeddedAntigravityQuota {
     }
 
     private static func groupHeader(in line: String) -> (Group, String)? {
-        for group in Group.allCases {
-            let name = group.rawValue.lowercased()
+        for group in Group.fixed {
+            let name = group.displayName.lowercased()
             guard line.hasPrefix(name) else { continue }
             let tail = line.dropFirst(name.count)
             guard tail.isEmpty || tail.first == " " || tail.first == ":" else { continue }
             return (group, tail.trimmingCharacters(in: CharacterSet(charactersIn: " :")))
+        }
+        if let match = firstMatch(versionedGeminiGroup, in: line), match.range.location == 0 {
+            let source = line as NSString
+            let prefix = source.substring(with: match.range)
+            if let displayName = canonicalVersionedGeminiGroup(prefix) {
+                let tail = source.substring(from: NSMaxRange(match.range))
+                return (Group(displayName: displayName), tail.trimmingCharacters(in: CharacterSet(charactersIn: " :")))
+            }
         }
         return nil
     }
@@ -102,7 +130,7 @@ enum GeminiEmbeddedAntigravityQuota {
                 // The displayed duration omits smaller units, so the resulting time is approximate.
                 resetsAt = observedAt.addingTimeInterval(seconds)
             }
-            quotas.append(Quota(id: "\(group.quotaID)-\(window.rawValue)", title: "\(group.rawValue) · \(window.title)",
+            quotas.append(Quota(id: "\(group.quotaID)-\(window.rawValue)", title: "\(group.displayName) · \(window.title)",
                                 usedPercent: 100 - percent, resetsAt: resetsAt, windowSeconds: window.seconds))
         }
         return quotas
