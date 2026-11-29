@@ -274,7 +274,10 @@ enum AntigravityDesktopQuota {
         case .embedded:
             guard geminiMenuLock.try() else { throw Failure.clientNotResponding }
             defer { geminiMenuLock.unlock() }
-            guard let initialPicker = try findGeminiPicker(in: window, query: query) else { throw Failure.paneNotAvailable }
+            guard let initialPicker = try findGeminiPicker(in: window, query: query) else {
+                Log.connectors.notice("Gemini Antigravity picker not found")
+                throw Failure.paneNotAvailable
+            }
             let opened: OpenedGeminiPane
             let openedByReader: Bool
             if let existingMenu = try findGeminiMenu(initialPicker, query: query),
@@ -283,6 +286,7 @@ enum AntigravityDesktopQuota {
                 opened = OpenedGeminiPane(menu: existingMenu, pane: existingPane, picker: initialPicker)
                 openedByReader = false
             } else if userInitiated {
+                Log.connectors.notice("Gemini Antigravity opening usage pane for manual sync")
                 opened = try openGeminiPane(app: app, window: window, origin: initialPicker.origin, pid: client.pid, query: query)
                 openedByReader = true
             } else {
@@ -363,16 +367,18 @@ enum AntigravityDesktopQuota {
 
     private static func findGeminiPicker(in element: AXUIElement, webArea: AXUIElement? = nil, origin: URL? = nil, depth: Int = 0,
                                          query: AccessibilityQuery) throws -> GeminiPicker? {
-        guard depth < 8 else { return nil }
+        guard depth < 12 else { return nil }
         let role = try query.string(element, kAXRoleAttribute)
-        guard [kAXWindowRole, kAXScrollAreaRole, kAXGroupRole, "AXWebArea", kAXSplitGroupRole].contains(role),
+        guard [kAXWindowRole, kAXScrollAreaRole, kAXGroupRole, "AXWebArea", kAXSplitGroupRole, "AXLayoutArea", "AXLayoutItem"].contains(role),
               try !query.isHidden(element) else { return nil }
         let origin = role == "AXWebArea" ? try geminiOrigin(element, query: query) : origin
         let webArea = role == "AXWebArea" ? element : webArea
         guard role != "AXWebArea" || origin != nil else { return nil }
         // The sidebar holds user conversations, outside the quota reader's scope.
         if try label(element, query: query).contains("sidebar") { return nil }
-        let children = try query.list(element)
+        // Skip oversized containers (such as long chat transcripts) instead of aborting the search;
+        // walk children in reverse so the bottom composer is reached before conversation history.
+        let children = try query.searchChildren(element)
         if let origin, let webArea {
             let buttons = try children.filter {
                 try query.string($0, kAXRoleAttribute) == kAXPopUpButtonRole &&
@@ -381,7 +387,7 @@ enum AntigravityDesktopQuota {
             guard buttons.count <= 1 else { throw Failure.paneNotAvailable }
             if let button = buttons.first { return GeminiPicker(button: button, container: element, webArea: webArea, origin: origin) }
         }
-        for child in children {
+        for child in children.reversed() {
             if let found = try findGeminiPicker(in: child, webArea: webArea, origin: origin, depth: depth + 1, query: query) { return found }
         }
         return nil
@@ -394,7 +400,7 @@ enum AntigravityDesktopQuota {
             try collectGeminiMenus(in: picker.webArea, requireModelLabel: true, query: query, into: &menus)
         }
         if menus.isEmpty {
-            let kinds = try query.list(picker.container).prefix(20).map { try query.string($0, kAXRoleAttribute) }
+            let kinds = try query.searchChildren(picker.container).prefix(20).map { try query.string($0, kAXRoleAttribute) }
             Log.connectors.notice("Gemini Antigravity composer roles: \(kinds.joined(separator: ","), privacy: .public)")
         }
         guard menus.count <= 1 else { throw Failure.paneNotAvailable }
@@ -403,7 +409,7 @@ enum AntigravityDesktopQuota {
 
     private static func collectGeminiMenus(in node: AXUIElement, requireModelLabel: Bool, depth: Int = 0, query: AccessibilityQuery,
                                            into menus: inout [GeminiMenu]) throws {
-        guard depth < 8, try !query.isHidden(node) else { return }
+        guard depth < 12, try !query.isHidden(node) else { return }
         let role = try query.string(node, kAXRoleAttribute)
         if role == kAXMenuRole {
             if requireModelLabel, try !isModelLabel(label(node, query: query)) { return }
@@ -415,7 +421,7 @@ enum AntigravityDesktopQuota {
         guard depth == 0 || [kAXGroupRole, kAXUnknownRole, kAXPopoverRole, kAXPopUpButtonRole, kAXScrollAreaRole,
                              "AXLayoutArea", "AXLayoutItem"].contains(role),
               try !label(node, query: query).contains("sidebar") else { return }
-        for child in try query.list(node) {
+        for child in try query.searchChildren(node).reversed() {
             try collectGeminiMenus(in: child, requireModelLabel: requireModelLabel, depth: depth + 1, query: query, into: &menus)
         }
     }
@@ -518,7 +524,7 @@ enum AntigravityDesktopQuota {
                             pressedUsage = true
                         }
                     } else if !pressedPicker {
-                        try query.perform(kAXPressAction, on: picker.button)
+                        try query.performFirstSupported([kAXPressAction, kAXShowMenuAction], on: picker.button)
                         pressedPicker = true
                     }
                 }
@@ -528,6 +534,15 @@ enum AntigravityDesktopQuota {
                 // Retry briefly while the popover DOM settles after expanding View Usage.
             }
             try query.pause()
+        }
+        Log.connectors.notice("Gemini Antigravity openGeminiPane timed out (picker=\(pressedPicker, privacy: .public), usage=\(pressedUsage, privacy: .public))")
+        if pressedPicker {
+            let cleanup = AccessibilityQuery(timeout: .seconds(2), checksCancellation: false, messagingTimeout: 0.3)
+            if let currentWindow = try? foregroundWindow(app, original: window, allowRecreated: true, query: cleanup),
+               let picker = try? findGeminiPicker(in: currentWindow, query: cleanup), picker.origin == origin,
+               let menu = try? findGeminiMenu(picker, query: cleanup) {
+                closeGeminiMenu(menu, picker: picker, query: cleanup)
+            }
         }
         throw Failure.paneNotAvailable
     }
@@ -548,6 +563,7 @@ enum AntigravityDesktopQuota {
             guard let current = try findGeminiMenu(picker, query: query), CFEqual(current.root, menu.root),
                   try openedGeminiPane(current, query: query) != nil else { throw Failure.paneNotAvailable }
         } catch {
+            Log.connectors.notice("Gemini Antigravity embedded quota parse or recheck failed")
             if openedByReader {
                 let cleanup = AccessibilityQuery(timeout: .seconds(2), checksCancellation: false, messagingTimeout: 0.3)
                 closeGeminiMenu(menu, picker: picker, query: cleanup)
@@ -563,7 +579,7 @@ enum AntigravityDesktopQuota {
             Log.connectors.notice("Gemini Antigravity closed usage menu for native account verification")
             return try readGeminiAccount(app: app, window: window, query: query)
         }
-        let restore = AccessibilityQuery(timeout: .seconds(4), checksCancellation: false, messagingTimeout: 0.3)
+        let restore = AccessibilityQuery(timeout: .seconds(5), checksCancellation: false, messagingTimeout: 0.3, budget: 1600)
         let reopened = Result { try openGeminiPane(app: app, window: window, origin: picker.origin, pid: pid, query: restore) }
         defer {
             if openedByReader, case .success(let fresh) = reopened {
@@ -571,8 +587,15 @@ enum AntigravityDesktopQuota {
                 closeGeminiMenu(fresh.menu, picker: fresh.picker, query: cleanup)
             }
         }
-        guard try account.get() == email else { throw Failure.accountNotVerified }
-        guard try geminiQuotaText(reopened.get().pane, query: query) == lines else { throw Failure.paneNotAvailable }
+        guard try account.get() == email else {
+            Log.connectors.notice("Gemini Antigravity account email mismatch")
+            throw Failure.accountNotVerified
+        }
+        guard try geminiQuotaText(reopened.get().pane, query: query) == lines else {
+            Log.connectors.notice("Gemini Antigravity reopened quota text changed")
+            throw Failure.paneNotAvailable
+        }
+        Log.connectors.notice("Gemini Antigravity embedded read succeeded (quotas=\(readings.count, privacy: .public))")
         return try makePane(quotas: readings, route: .embedded, observedAt: observedAt).snapshot
     }
 
@@ -753,6 +776,24 @@ enum AntigravityDesktopQuota {
                 return list
             }
             return try children(parent, attribute: attributeName) ?? []
+        }
+
+        /// Bounded child listing for tree search: skips oversized containers (e.g. long chat lists)
+        /// instead of aborting the entire traversal before reaching the composer or menu portal.
+        func searchChildren(_ parent: AXUIElement, maxCount: Int = 64) throws -> [AXUIElement] {
+            try checkBudget()
+            var count = 0
+            let status = AXUIElementGetAttributeValueCount(parent, kAXChildrenAttribute as CFString, &count)
+            if status == .cannotComplete || status == .invalidUIElement { throw Failure.clientNotResponding }
+            if status == .apiDisabled { throw Failure.permissionRequired }
+            guard status == .success, count > 0, count <= maxCount else { return [] }
+            try checkBudget()
+            var values: CFArray?
+            let copied = AXUIElementCopyAttributeValues(parent, kAXChildrenAttribute as CFString, 0, count, &values)
+            if copied == .cannotComplete || copied == .invalidUIElement { throw Failure.clientNotResponding }
+            if copied == .apiDisabled { throw Failure.permissionRequired }
+            guard copied == .success else { return [] }
+            return values as? [AXUIElement] ?? []
         }
 
         private func children(_ parent: AXUIElement, attribute name: String) throws -> [AXUIElement]? {

@@ -17,8 +17,8 @@ framework="$app/Contents/Frameworks/Token.framework/Versions/A"
 [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/GaoCiYuan")" == arm64 ]]
 [[ "$(/usr/bin/lipo -archs "$framework/Token")" == arm64 ]]
 for info in Info.plist "$app/Contents/Info.plist" "$framework/Resources/Info.plist"; do
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == 4.17 ]]
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" == 19 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == 4.18 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" == 20 ]]
 done
 [[ ! -e "$app/Contents/PlugIns/GaoCiYuanWidgets.appex" ]]
 python3 - "$app/Contents/MacOS/GaoCiYuan" <<'PY'

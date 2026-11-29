@@ -1,4 +1,4 @@
-# 搞词元 V4.17
+# 搞词元 V4.18
 
 独立 macOS Agent 软件额度与用量管理应用，包含紧凑总览、Agent 软件管理、用量分析、平台接入和悬浮窗。运行不依赖其他搞系列应用；第三方数据读取需要对应软件及本机现有登录状态。
 
@@ -11,7 +11,7 @@
 3. 如果 macOS 拦截打开，请先确认软件来源，再进入“系统设置 → 隐私与安全性”，允许该应用打开。发行包使用 Apple Development 签名，未做 Apple 公证。
 4. 安装后运行一次，真实 Agent 账户、用量分析数据库及悬浮窗设置会继续沿用。可识别的旧 LLM 与自定义 API 账户会移除。桌面和通知中心小组件已下线。
 
-下载后可在文件所在目录运行 `shasum -a 256 -c GaoCiYuan-4.17.zip.sha256` 核验安装包，请使用与所下载 ZIP 对应的版本号。
+下载后可在文件所在目录运行 `shasum -a 256 -c GaoCiYuan-4.18.zip.sha256` 核验安装包，请使用与所下载 ZIP 对应的版本号。
 
 ## 功能
 
@@ -59,6 +59,12 @@
 Tokscale 的固定源码修订、Rust 工具链、编译命令和 SHA-256 记录在 [pin.json](Resources/UsageEngine/pin.json)。重建时检出该文件指定的 fork 和 revision，从源码根目录应用 [源码补丁](Resources/UsageEngine/gqns-3.66.patch)，再执行 `buildCommand`。Tokscale 和 Token Monitor 的许可证位于 `Resources/UsageEngine`，随应用分发。
 
 在 GitHub 托管的 `macos-15` arm64 runner 可从干净检出运行 `bash scripts/verify_macos.sh`。它编译 Token.framework 和原生宿主，核对架构和版本，再运行模型、调度、界面源码和安装前置回归。签名由构建脚本以验证用 ad hoc 身份完成。
+
+## V4.18 / build 20
+
+- 修复在较长 Antigravity 对话中查找 Gemini 内置模型选择器和 **View Usage** 菜单时，因遇到超过 64 个子节点的聊天容器而被中断的问题：改用反向子节点遍历并跳过超大聊天容器，优先命中底部输入区和菜单弹层。
+- 打开模型菜单兼容 `AXPress` 与 `AXShowMenu`，超时自动清理已打开菜单，并补充脱敏阶段诊断日志。
+- 版本升至 V4.18，构建号升至 20；沿用原资料路径、App Group 和钥匙串身份。
 
 ## V4.17 / build 19
 
